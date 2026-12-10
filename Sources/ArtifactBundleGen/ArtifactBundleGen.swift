@@ -1,164 +1,65 @@
 import Foundation
 
-public struct ArtifactBundleGen {
-    private let version: String
-    private let name: String
-    private let buildFolderName: String
-    private let config: Config
-    private let includeResourcePaths: [String]
-    private let universalBinaryFolderName: String?
+/// Generates `<name>.artifactbundle.zip` from an executable built by SwiftPM.
+///
+/// It looks for the executable in two kinds of places under the build folder:
+///
+/// - a multi-architecture macOS build (`swift build --arch arm64 --arch x86_64`),
+///   which becomes one variant whose triples come from `lipo -archs`;
+/// - single-architecture builds in `<build-folder>/<triple>/<config>`,
+///   each of which becomes a variant for that triple.
+public struct ArtifactBundleGen: Sendable {
+    public let version: String
+    public let name: String
+    public let buildFolderName: String
+    public let config: Config
+    public let includeResourcePaths: [String]
+    public let universalBinaryFolderName: String?
+    /// The folder relative paths are resolved against, and where the zip is written.
+    public let workingDirectory: URL
 
-    private let folderCreator = FolderCreator()
-    private let lipoRunner = LipoRunnner()
-    private let fileCopy = FileCopy()
-    private let fileExistChecker = FileExistChecker()
-    private let zipComposer = ZipComposer()
-    private let fileCleaner = FileCleaner()
+    private let runner: any CommandRunner
+    private let files = FileOperations()
 
-    private var artifactBundleFolderName: String {
-        "\(name).artifactbundle"
-    }
-
-    /// Folders where SwiftPM may place a multi-architecture (`--arch arm64 --arch x86_64`) build.
-    /// The location changed in Swift 6.4 from `apple/Products` to `out/Products`.
-    private var appleUniversalBinaryFolderCandidates: [String] {
-        if let universalBinaryFolderName {
-            return [universalBinaryFolderName]
-        }
-        return [
-            "\(buildFolderName)/apple/Products/\(config.headUpperCase)",
-            "\(buildFolderName)/out/Products/\(config.headUpperCase)",
-        ]
-    }
-
-    private func prepareArtifactBundleFolder() throws {
-        try folderCreator.createFolder(name: artifactBundleFolderName)
-    }
-
-    private func generateAppleUniversalUniversalBinaryArchIfExists(with includeResourcePaths: [String]) throws -> [Variant] {
-        guard let appleUniversalBinaryFolderName = appleUniversalBinaryFolderCandidates.first(where: {
-            fileExistChecker.isExist(path: "\($0)/\(name)")
-        }) else { return [] }
-        let appleUniversalBinaryPath = "\(appleUniversalBinaryFolderName)/\(name)"
-
-        var variants: [Variant] = []
-        let supportedArchs = try lipoRunner.checkArch(of: appleUniversalBinaryPath)
-
-        let appBundleUniversalBinaryFolderName = "\(name)-\(version)-macosx"
-        let destinationUniversalBinaryFolderName = "\(artifactBundleFolderName)/\(appBundleUniversalBinaryFolderName)/bin"
-        try folderCreator.createFolder(name: destinationUniversalBinaryFolderName)
-
-        let originExecutableURL = URL(fileURLWithPath: appleUniversalBinaryPath)
-        let destinationURL = URL(fileURLWithPath: "\(destinationUniversalBinaryFolderName)/\(name)")
-
-        try fileCopy.copy(from: originExecutableURL, to: destinationURL)
-        try includeResourcePaths.forEach {
-            let resourceFileURL = URL(fileURLWithPath: $0)
-            try fileCopy.copy(
-                from: resourceFileURL,
-                to: URL(fileURLWithPath: destinationUniversalBinaryFolderName).appendingPathComponent(resourceFileURL.lastPathComponent)
-            )
-        }
-
-        let bundleNames = try FileManager.default.contentsOfDirectory(atPath: appleUniversalBinaryFolderName)
-            .filter { $0.hasSuffix(".bundle") }
-
-        for bundleName in bundleNames {
-            try fileCopy.copy(
-                from: URL(fileURLWithPath: appleUniversalBinaryFolderName).appendingPathComponent(bundleName),
-                to: URL(fileURLWithPath: destinationUniversalBinaryFolderName).appendingPathComponent(bundleName)
-            )
-        }
-
-        variants.append(
-            Variant(
-                path: "\(appBundleUniversalBinaryFolderName)/bin/\(name)",
-                supportedTriples: supportedArchs.map {
-                    "\($0)-apple-macosx"
-                }
-            )
-        )
-
-        return variants
-    }
-
-    private func generateEachTriplesVariantsIfExists(with includeResourcePaths: [String]) throws -> [Variant] {
-        var variants: [Variant] = []
-
-        // check for all triples
-        for triple in VariantTriples.triples {
-            let tripleFolderPath = "\(buildFolderName)/\(triple)/\(config.rawValue)"
-            let executablePath = "\(tripleFolderPath)/\(name)"
-            guard fileExistChecker.isExist(path: executablePath) else { continue }
-
-            let artifactTripleDirectoryPath = "\(artifactBundleFolderName)/\(triple)/bin"
-            try folderCreator.createFolder(name: artifactTripleDirectoryPath)
-
-            let originExecutableURL = URL(fileURLWithPath: executablePath)
-            let destinationURL = URL(fileURLWithPath: "\(artifactTripleDirectoryPath)/\(name)")
-
-            try fileCopy.copy(from: originExecutableURL, to: destinationURL)
-            try includeResourcePaths.forEach {
-                let resourceFileURL = URL(fileURLWithPath: $0)
-                try fileCopy.copy(
-                    from: resourceFileURL,
-                    to: URL(fileURLWithPath: artifactTripleDirectoryPath).appendingPathComponent(resourceFileURL.lastPathComponent)
-                )
-            }
-
-            let bundleNames = try FileManager.default.contentsOfDirectory(atPath: tripleFolderPath)
-                .filter { $0.hasSuffix(".bundle") }
-
-            for bundleName in bundleNames {
-                try fileCopy.copy(
-                    from: URL(fileURLWithPath: tripleFolderPath).appendingPathComponent(bundleName),
-                    to: URL(fileURLWithPath: artifactTripleDirectoryPath).appendingPathComponent(bundleName)
-                )
-            }
-
-            variants.append(
-                Variant(
-                    path: "\(triple)/bin/\(name)",
-                    supportedTriples: [triple]
-                )
-            )
-        }
-
-        return variants
-    }
-
-    private func generateArtifactBundle(variants: [Variant]) -> ArtifactBundle {
-        let artifact = Artifact(
-            version: version,
-            type: .executable,
-            variants: variants
-        )
-
-        return ArtifactBundle(
-            schemaVersion: "1.0",
-            artifacts: [name: artifact]
-        )
-    }
-
-    private func encodeToJsonString(artifactBundle: ArtifactBundle) throws -> String {
-        let jsonEncoder = JSONEncoder()
-        jsonEncoder.outputFormatting = .prettyPrinted
-
-        let jsonData = try jsonEncoder.encode(artifactBundle)
-
-        guard let string = String(data: jsonData, encoding: .utf8) else {
-            fatalError()
-        }
-        return string.replacingOccurrences(of: "\\", with: "")
-    }
-
+    /// - Parameters:
+    ///   - version: The version written to `info.json`.
+    ///   - name: The name of the executable product, which is also the name of the artifact.
+    ///   - buildFolderName: The build folder, `.build` by default in SwiftPM.
+    ///   - config: The configuration the executable was built with.
+    ///   - includeResourcePaths: Files or folders to place next to the executable in every variant.
+    ///   - universalBinaryFolderName: The folder holding the multi-architecture build, when it is not in a default place.
+    ///   - workingDirectory: The folder relative paths are resolved against, and where the zip is written.
+    ///     Defaults to the current directory.
     public init(
         version: String,
         name: String,
         buildFolderName: String,
         config: Config,
         includeResourcePaths: [String],
-        universalBinaryFolderName: String? = nil
+        universalBinaryFolderName: String? = nil,
+        workingDirectory: URL? = nil
+    ) {
+        self.init(
+            version: version,
+            name: name,
+            buildFolderName: buildFolderName,
+            config: config,
+            includeResourcePaths: includeResourcePaths,
+            universalBinaryFolderName: universalBinaryFolderName,
+            workingDirectory: workingDirectory,
+            runner: SubprocessCommandRunner()
+        )
+    }
+
+    init(
+        version: String,
+        name: String,
+        buildFolderName: String,
+        config: Config,
+        includeResourcePaths: [String],
+        universalBinaryFolderName: String?,
+        workingDirectory: URL?,
+        runner: any CommandRunner
     ) {
         self.version = version
         self.name = name
@@ -166,36 +67,119 @@ public struct ArtifactBundleGen {
         self.config = config
         self.includeResourcePaths = includeResourcePaths
         self.universalBinaryFolderName = universalBinaryFolderName
+        self.workingDirectory = workingDirectory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        self.runner = runner
     }
 
-    public func generate() async throws {
-        try prepareArtifactBundleFolder()
+    var layout: BuildLayout {
+        BuildLayout(buildFolder: buildFolderName, config: config, universalBinaryFolder: universalBinaryFolderName)
+    }
 
-        var variants: [Variant] = []
+    /// The folder the bundle is assembled in before it is zipped.
+    var bundleFolder: URL {
+        workingDirectory.appendingPathComponent("\(name).artifactbundle", isDirectory: true)
+    }
 
-        let generatedAppleUniversalUniversalBinaryVariants = try generateAppleUniversalUniversalBinaryArchIfExists(with: includeResourcePaths)
-        variants.append(contentsOf: generatedAppleUniversalUniversalBinaryVariants)
+    /// Builds the artifact bundle and zips it.
+    ///
+    /// - Returns: The URL of `<name>.artifactbundle.zip`.
+    @discardableResult
+    public func generate() async throws -> URL {
+        let resources = try resolveResources()
 
-        let generatedEachTriplesVariants = try generateEachTriplesVariantsIfExists(with: includeResourcePaths)
-        variants.append(contentsOf: generatedEachTriplesVariants)
+        try files.removeIfExists(bundleFolder)
+        do {
+            try files.createFolder(bundleFolder)
 
-        guard !variants.isEmpty else {
-            try? fileCleaner.clean(path: URL(fileURLWithPath: artifactBundleFolderName))
-            throw ArtifactBundleGenError.noExecutableFound(
-                name: name,
-                searchedPaths: appleUniversalBinaryFolderCandidates + VariantTriples.triples.map { "\(buildFolderName)/\($0)/\(config.rawValue)" }
+            var variants: [Variant] = []
+            if let universalVariant = try await makeUniversalVariant(resources: resources) {
+                variants.append(universalVariant)
+            }
+            variants += try makeTripleVariants(resources: resources)
+
+            guard !variants.isEmpty else {
+                throw ArtifactBundleGenError.noExecutableFound(name: name, searchedPaths: layout.searchedFolders)
+            }
+
+            let bundle = ArtifactBundle(
+                schemaVersion: ArtifactBundle.schemaVersion,
+                artifacts: [name: Artifact(version: version, type: .executable, variants: variants)]
             )
+            try files.write(bundle.infoJSON(), to: bundleFolder.appendingPathComponent("info.json"))
+
+            let zip = try await Zip(runner: runner).archive(folder: bundleFolder)
+            try files.remove(bundleFolder)
+            return zip
+        } catch {
+            try? files.removeIfExists(bundleFolder)
+            throw error
         }
+    }
 
-        let artifactBundle = generateArtifactBundle(variants: variants)
-        let destinationPath = URL(fileURLWithPath: "\(artifactBundleFolderName)/info.json")
+    // MARK: - Steps
 
-        try encodeToJsonString(artifactBundle: artifactBundle)
-            .write(to: destinationPath, atomically: true, encoding: .utf8)
+    private func resolve(_ path: String) -> URL {
+        if path.hasPrefix("/") {
+            return URL(fileURLWithPath: path)
+        }
+        return workingDirectory.appendingPathComponent(path)
+    }
 
-        let artifactBundleFolderPath = URL(fileURLWithPath: artifactBundleFolderName)
+    private func resolveResources() throws -> [URL] {
+        try includeResourcePaths.map { path in
+            let url = resolve(path)
+            guard files.exists(url) else {
+                throw ArtifactBundleGenError.resourceNotFound(path: path)
+            }
+            return url
+        }
+    }
 
-        try await zipComposer.composeBundle(path: artifactBundleFolderPath)
-        try fileCleaner.clean(path: artifactBundleFolderPath)
+    /// The variant for a multi-architecture macOS build, if there is one.
+    private func makeUniversalVariant(resources: [URL]) async throws -> Variant? {
+        let productsFolder = layout.universalBinaryFolderCandidates
+            .lazy
+            .map(resolve)
+            .first { files.exists($0.appendingPathComponent(name)) }
+        guard let productsFolder else { return nil }
+
+        let executable = productsFolder.appendingPathComponent(name)
+        let architectures = try await Lipo(runner: runner).architectures(of: executable)
+
+        let variantFolder = "\(name)-\(version)-macosx/bin"
+        try copyPayload(executable: executable, productsFolder: productsFolder, resources: resources, into: variantFolder)
+
+        return Variant(
+            path: "\(variantFolder)/\(name)",
+            supportedTriples: architectures.map(Triple.macOSTriple(forArchitecture:))
+        )
+    }
+
+    /// One variant for every `<build-folder>/<triple>/<config>` that holds the executable.
+    private func makeTripleVariants(resources: [URL]) throws -> [Variant] {
+        try Triple.supported.compactMap { triple in
+            let productsFolder = resolve(layout.tripleFolder(for: triple))
+            let executable = productsFolder.appendingPathComponent(name)
+            guard files.exists(executable) else { return nil }
+
+            let variantFolder = "\(triple)/bin"
+            try copyPayload(executable: executable, productsFolder: productsFolder, resources: resources, into: variantFolder)
+
+            return Variant(path: "\(variantFolder)/\(name)", supportedTriples: [triple.description])
+        }
+    }
+
+    /// Copies the executable, the resources and the resource bundles built next to it into `variantFolder` of the bundle.
+    private func copyPayload(executable: URL, productsFolder: URL, resources: [URL], into variantFolder: String) throws {
+        let destination = bundleFolder.appendingPathComponent(variantFolder, isDirectory: true)
+        try files.createFolder(destination)
+
+        try files.copy(executable, to: destination.appendingPathComponent(name))
+        for resource in resources {
+            try files.copy(resource, to: destination.appendingPathComponent(resource.lastPathComponent))
+        }
+        for bundleName in try files.resourceBundleNames(in: productsFolder) {
+            try files.copy(productsFolder.appendingPathComponent(bundleName), to: destination.appendingPathComponent(bundleName))
+        }
     }
 }

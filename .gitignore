@@ -7,3 +7,10 @@ DerivedData/
 .swiftpm/config/registries.json
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
 .netrc
+
+# Generated artifact bundles
+*.artifactbundle
+*.artifactbundle.zip
+
+# Notes for Claude Code, kept local
+CLAUDE.md

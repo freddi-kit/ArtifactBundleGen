@@ -1,35 +1,53 @@
-import PackagePlugin
 import Foundation
+import PackagePlugin
 
+/// `swift package generate-artifact-bundle`: runs the `artifact-bundle-gen` tool in the package directory
+/// with the arguments it was given.
 @main
 struct ArtifactBundleGenPluginCommand: CommandPlugin {
-
     func performCommand(context: PluginContext, arguments: [String]) async throws {
-        var argumentExtractor = ArgumentExtractor(arguments)
-
-        let packageVersionOption = argumentExtractor.extractOption(named: "package-version")
-        let executableNameOption = argumentExtractor.extractOption(named: "executable-name")
-        let buildFolderNameOption = argumentExtractor.extractOption(named: "build-folder")
-        let configOption = argumentExtractor.extractOption(named: "build-config")
-        let includeResourceOption = argumentExtractor.extractOption(named: "include-resource-path")
-        let universalBinaryFolderOption = argumentExtractor.extractOption(named: "universal-binary-folder")
-
-        guard let name = executableNameOption.first else {
-            throw ArtifactBundleGenError.nameOptionMissing
-        }
-
-        guard let configString = configOption.first, let config = Config(rawValue: configString) else {
-            throw ArtifactBundleGenError.configOptionParseError(configString: configOption.first)
-        }
-
-        let artifactBundleGen = ArtifactBundleGen(
-            version: packageVersionOption.first ?? "1.0.0",
-            name: name,
-            buildFolderName: buildFolderNameOption.first ?? ".build",
-            config: config,
-            includeResourcePaths: includeResourceOption,
-            universalBinaryFolderName: universalBinaryFolderOption.first
+        let tool = try context.tool(named: "artifact-bundle-gen")
+        let termination = try await run(
+            tool.url,
+            arguments: arguments,
+            in: context.package.directoryURL
         )
-        try await artifactBundleGen.generate()
+        guard termination.reason == .exit, termination.status == 0 else {
+            throw PluginError.toolFailed(status: termination.status)
+        }
+    }
+
+    private struct Termination: Sendable {
+        var reason: Process.TerminationReason
+        var status: Int32
+    }
+
+    /// Runs the tool with the plugin's standard output and error, and waits for it to finish.
+    private func run(_ executable: URL, arguments: [String], in directory: URL) async throws -> Termination {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        return try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { process in
+                continuation.resume(returning: Termination(reason: process.terminationReason, status: process.terminationStatus))
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+}
+
+enum PluginError: Error, CustomStringConvertible {
+    case toolFailed(status: Int32)
+
+    var description: String {
+        switch self {
+        case let .toolFailed(status): "artifact-bundle-gen failed (\(status))"
+        }
     }
 }
