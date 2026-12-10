@@ -1,44 +1,50 @@
 import Foundation
 
-enum ArtifactBundleGenError: LocalizedError, CustomStringConvertible {
-    case folderCreationFailure(folderName: String, error: Error)
-    case fileCopyFailure(origin: String, destination: String, error: Error)
+public enum ArtifactBundleGenError: LocalizedError, CustomStringConvertible {
+    case folderCreationFailure(path: String, error: any Error)
+    case folderReadFailure(path: String, error: any Error)
+    case fileCopyFailure(origin: String, destination: String, error: any Error)
+    case fileWriteFailure(path: String, error: any Error)
+    case cleanFailure(path: String, error: any Error)
 
-    case lipoFailure(error: Error)
-    case lipoExitFailure(status: Int32, message: String)
-    case lipoEmptyResult
-
-    case zipFailure(error: Error)
-    case zipExitFailure(status: Int32)
-
+    /// A file given with `--include-resource-path` does not exist.
+    case resourceNotFound(path: String)
+    /// No built executable was found in any of the searched folders.
     case noExecutableFound(name: String, searchedPaths: [String])
 
-    case cleanFailure(error: Error)
+    /// A command (`lipo`, `zip`) could not be started.
+    case commandLaunchFailure(command: String, error: any Error)
+    /// A command ran but did not succeed.
+    case commandFailure(command: String, termination: CommandTermination, standardError: String)
+    /// `lipo -archs` succeeded but printed no architecture.
+    case lipoEmptyResult(path: String)
 
-    case nameOptionMissing
-    case configOptionParseError(configString: String?)
+    public var description: String { errorDescription ?? "Unexpected error" }
 
-    var description: String { return errorDescription ?? "Unexpected Error" }
-
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
-        case let .folderCreationFailure(folderName, error): return "Failed to create folder named \"\(folderName)\" : \(error.localizedDescription)"
-        case let .fileCopyFailure(origin, destination, error): return "Failed to copy file from \"\(origin)\" to \"\(destination)\" : \(error.localizedDescription)"
-        case let .lipoFailure(error): return "Failed to run lipo: \(error.localizedDescription)"
-        case let .lipoExitFailure(status, message): return "lipo failed with exit code \(status): \(message)"
-        case .lipoEmptyResult: return "Error, lipo returns empty result"
-        case .nameOptionMissing: return "Please specify to name by --executable-name"
-        case let .configOptionParseError(configString):
-            if let configString {
-                return "Failed to parse config specified by --build-config: \(configString)"
-            } else {
-                return "Failed to parse config specified by --build-config: Please specify release or debug"
-            }
-        case let .zipFailure(error: error): return "Failed to zip artifact bundle: \(error.localizedDescription)"
-        case let .zipExitFailure(status): return "Failed to zip artifact bundle: zip exited with code \(status)"
+        case let .folderCreationFailure(path, error):
+            "Failed to create folder \"\(path)\": \(error.localizedDescription)"
+        case let .folderReadFailure(path, error):
+            "Failed to read folder \"\(path)\": \(error.localizedDescription)"
+        case let .fileCopyFailure(origin, destination, error):
+            "Failed to copy \"\(origin)\" to \"\(destination)\": \(error.localizedDescription)"
+        case let .fileWriteFailure(path, error):
+            "Failed to write \"\(path)\": \(error.localizedDescription)"
+        case let .cleanFailure(path, error):
+            "Failed to remove \"\(path)\": \(error.localizedDescription)"
+        case let .resourceNotFound(path):
+            "Resource \"\(path)\" given with --include-resource-path does not exist"
         case let .noExecutableFound(name, searchedPaths):
-            return "Could not find a built executable named \"\(name)\". Build it first, or pass its folder with --universal-binary-folder. Searched:\n" + searchedPaths.map { "  \($0)" }.joined(separator: "\n")
-        case let .cleanFailure(error: error): return "Failed to clean artifact bundle: \(error.localizedDescription)"
+            "Could not find a built executable named \"\(name)\". Build it first, or pass its folder with --universal-binary-folder. Searched:\n"
+                + searchedPaths.map { "  \($0)" }.joined(separator: "\n")
+        case let .commandLaunchFailure(command, error):
+            "Failed to run \(command): \(error.localizedDescription)"
+        case let .commandFailure(command, termination, standardError):
+            "\(command) failed (\(termination))"
+                + (standardError.isEmpty ? "" : ": \(standardError.trimmingCharacters(in: .whitespacesAndNewlines))")
+        case let .lipoEmptyResult(path):
+            "lipo reported no architecture for \"\(path)\""
         }
     }
 }

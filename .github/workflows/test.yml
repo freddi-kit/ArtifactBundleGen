@@ -1,0 +1,28 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test
+      - name: Package itself with its own plugin
+        run: |
+          sed -i '' "s/static let current = .*/static let current = \"0.0.0\"/" Sources/artifact-bundle-gen/ArtifactBundleGenVersion.swift
+          scripts/release.sh 0.0.0
+          unzip -l artifact-bundle-gen.artifactbundle.zip
+
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y zip unzip
+      - run: swift --version
+      - run: swift test

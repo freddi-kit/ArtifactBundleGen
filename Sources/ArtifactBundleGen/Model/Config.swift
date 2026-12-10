@@ -1,15 +1,14 @@
-import Foundation
-
-public enum Config: String, RawRepresentable, Encodable {
+/// The build configuration the executable was built with (`swift build -c <config>`).
+public enum Config: String, CaseIterable, Sendable {
     case debug
     case release
 
-    var headUpperCase: String {
+    /// The capitalized name SwiftPM uses for multi-architecture builds,
+    /// as in `.build/apple/Products/Release`.
+    var productsFolderName: String {
         switch self {
-        case .debug:
-            return "Debug"
-        case .release:
-            return "Release"
+        case .debug: "Debug"
+        case .release: "Release"
         }
     }
 }
